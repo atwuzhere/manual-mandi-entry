@@ -56,6 +56,11 @@ st.markdown(
 
 DATA_FILE = Path("manual_entries.csv")
 COLUMNS = ["Date", "Price", "Mandi Name", "Location", "Grade/Variety"]
+GRADE_OPTIONS = [
+    f"{color} {grade}"
+    for color in ["Green", "Yellow", "Red"]
+    for grade in ["A", "B", "C"]
+]
 
 
 def load_entries() -> pd.DataFrame:
@@ -80,9 +85,13 @@ if "active_page" not in st.session_state:
     st.session_state.active_page = "Overall Decision"
 
 df = load_entries()
-locations = sorted([str(x) for x in df["Location"].dropna().unique() if str(x).strip()]) if not df.empty else []
+locations = (
+    sorted([str(x) for x in df["Location"].dropna().unique() if str(x).strip()])
+    if not df.empty
+    else []
+)
 
-# --- Sidebar Navigation ---
+# --- Sidebar Navigation & Adjustable Costs ---
 with st.sidebar:
     st.markdown("### 🫑 Mandi Dashboard")
     st.caption("Manual Price Entry & Arbitrage")
@@ -106,7 +115,28 @@ with st.sidebar:
                 st.session_state.active_page = f"LOC::{loc}"
 
     st.divider()
+    st.caption("ADJUSTABLE COSTS (PER KG)")
+    truck_freight = st.number_input(
+        "Truck Freight (₹/kg)", min_value=0.0, value=2.50, step=0.25, format="%.2f"
+    )
+    packaging_cost = st.number_input(
+        "Packaging Cost (₹/kg)", min_value=0.0, value=1.00, step=0.25, format="%.2f"
+    )
+    cold_storage_cost = st.number_input(
+        "Cold Storage Cost (₹/kg)", min_value=0.0, value=0.75, step=0.25, format="%.2f"
+    )
+    total_cost_per_kg = truck_freight + packaging_cost + cold_storage_cost
+    st.caption(f"Total Cost / kg: **₹{total_cost_per_kg:.2f}**")
+
+    st.divider()
     st.metric("Total Saved Entries", len(df))
+
+
+def with_margins(data: pd.DataFrame) -> pd.DataFrame:
+    out = data.copy()
+    out["Total_Cost_Kg"] = total_cost_per_kg
+    out["Net_Margin_Kg"] = out["Price"] - total_cost_per_kg
+    return out
 
 
 # --- Helper: Build Decision Summary ---
@@ -126,10 +156,12 @@ def build_location_summary(data: pd.DataFrame) -> pd.DataFrame:
         valid.groupby("Location", as_index=False)["Price"]
         .agg(Avg_Price="mean", Min_Price="min", Max_Price="max", Entries="count")
     )
-    summary = latest[["Location", "Latest Date", "Mandi Name", "Grade/Variety", "Latest Price"]].merge(
-        stats, on="Location", how="left"
-    )
-    return summary.sort_values("Latest Price", ascending=False).reset_index(drop=True)
+    summary = latest[
+        ["Location", "Latest Date", "Mandi Name", "Grade/Variety", "Latest Price"]
+    ].merge(stats, on="Location", how="left")
+    summary["Total_Cost_Kg"] = total_cost_per_kg
+    summary["Net_Margin_Kg"] = summary["Latest Price"] - total_cost_per_kg
+    return summary.sort_values("Net_Margin_Kg", ascending=False).reset_index(drop=True)
 
 
 active_page = st.session_state.active_page
@@ -139,7 +171,7 @@ active_page = st.session_state.active_page
 # =========================
 if active_page == "Overall Decision":
     st.title("🧭 Overall Decision")
-    st.caption("Side-by-side comparison built strictly from your manually entered prices.")
+    st.caption("Side-by-side comparison built from your manually entered prices and sidebar cost assumptions.")
 
     if df.empty:
         st.info("No entries yet. Open **➕ Add / Manage Entries** from the sidebar to add your first mandi price.")
@@ -149,14 +181,14 @@ if active_page == "Overall Decision":
         if len(summary) >= 2:
             best = summary.iloc[0]
             lowest = summary.iloc[-1]
-            spread = best["Latest Price"] - lowest["Latest Price"]
+            spread = best["Net_Margin_Kg"] - lowest["Net_Margin_Kg"]
             st.markdown(
                 f"""
                 <div class="decision-banner">
-                    <strong>Best Current Price:</strong> {best['Location']} ({best['Mandi Name']}) at
-                    <strong>₹{best['Latest Price']:.2f}</strong> on {best['Latest Date']}  | 
-                    <strong>Lowest:</strong> {lowest['Location']} at <strong>₹{lowest['Latest Price']:.2f}</strong>  | 
-                    <strong>Spread:</strong> ₹{spread:.2f}
+                    <strong>Top Net Margin:</strong> {best['Location']} ({best['Mandi Name']}) at
+                    <strong>₹{best['Net_Margin_Kg']:.2f}/kg</strong> net (Price ₹{best['Latest Price']:.2f} on {best['Latest Date']})  | 
+                    <strong>Lowest:</strong> {lowest['Location']} at <strong>₹{lowest['Net_Margin_Kg']:.2f}/kg</strong> net  | 
+                    <strong>Net Spread:</strong> ₹{spread:.2f}/kg
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -164,24 +196,25 @@ if active_page == "Overall Decision":
         elif len(summary) == 1:
             only = summary.iloc[0]
             st.info(
-                f"Only **{only['Location']}** has data so far (₹{only['Latest Price']:.2f} on {only['Latest Date']}). "
+                f"Only **{only['Location']}** has data so far (Price ₹{only['Latest Price']:.2f}, "
+                f"Net Margin ₹{only['Net_Margin_Kg']:.2f}/kg on {only['Latest Date']}). "
                 "Add entries for another location to compare spreads."
             )
 
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Locations Tracked", summary["Location"].nunique())
-        c2.metric("Highest Latest Price", f"₹{summary['Latest Price'].max():.2f}")
-        c3.metric("Lowest Latest Price", f"₹{summary['Latest Price'].min():.2f}")
+        c2.metric("Total Cost / kg", f"₹{total_cost_per_kg:.2f}")
+        c3.metric("Best Net Margin / kg", f"₹{summary['Net_Margin_Kg'].max():.2f}")
         c4.metric(
-            "Max Spread",
-            f"₹{(summary['Latest Price'].max() - summary['Latest Price'].min()):.2f}",
+            "Max Net Spread / kg",
+            f"₹{(summary['Net_Margin_Kg'].max() - summary['Net_Margin_Kg'].min()):.2f}",
         )
 
-        st.subheader("Latest Price by Location")
+        st.subheader("Latest Price & Net Margin by Location")
         st.dataframe(summary, use_container_width=True, hide_index=True)
 
-        st.subheader("Price Comparison Chart")
-        chart_df = summary.set_index("Location")[["Latest Price", "Avg_Price"]]
+        st.subheader("Latest Price vs. Net Margin Comparison")
+        chart_df = summary.set_index("Location")[["Latest Price", "Net_Margin_Kg"]]
         st.bar_chart(chart_df)
 
 # =========================
@@ -195,11 +228,11 @@ elif active_page == "Add / Manage Entries":
         col1, col2 = st.columns(2)
         with col1:
             entry_date = st.date_input("1. Date", value=date.today())
-            price = st.number_input("2. Price", min_value=0.0, step=0.5, format="%.2f")
+            price = st.number_input("2. Price (₹/kg)", min_value=0.0, step=0.5, format="%.2f")
             mandi_name = st.text_input("3. Mandi Name", placeholder="e.g. Kolar APMC")
         with col2:
             location = st.text_input("4. Location", placeholder="e.g. Bangalore")
-            grade_variety = st.text_input("5. Grade/Variety", placeholder="e.g. Green A")
+            grade_variety = st.selectbox("5. Grade/Variety", options=GRADE_OPTIONS)
 
         submitted = st.form_submit_button("Save Entry", use_container_width=True)
 
@@ -230,7 +263,7 @@ elif active_page == "Add / Manage Entries":
     if df.empty:
         st.info("No saved entries yet.")
     else:
-        st.dataframe(df, use_container_width=True, hide_index=True)
+        st.dataframe(with_margins(df), use_container_width=True, hide_index=True)
         if st.button("Clear All Entries"):
             save_entries(pd.DataFrame(columns=COLUMNS))
             st.rerun()
@@ -243,15 +276,22 @@ elif active_page == "All Records":
     if df.empty:
         st.info("No records saved yet.")
     else:
-        search = st.text_input("Filter by Mandi, Location, or Grade/Variety", "")
-        filtered = df.copy()
+        f_col1, f_col2 = st.columns(2)
+        with f_col1:
+            search = st.text_input("Filter by Mandi or Location", "")
+        with f_col2:
+            grade_filter = st.multiselect("Filter by Grade/Variety", options=GRADE_OPTIONS)
+
+        filtered = with_margins(df)
         if search.strip():
             q = search.strip().lower()
             filtered = filtered[
                 filtered["Mandi Name"].astype(str).str.lower().str.contains(q)
                 | filtered["Location"].astype(str).str.lower().str.contains(q)
-                | filtered["Grade/Variety"].astype(str).str.lower().str.contains(q)
             ]
+        if grade_filter:
+            filtered = filtered[filtered["Grade/Variety"].isin(grade_filter)]
+
         st.dataframe(filtered, use_container_width=True, hide_index=True)
         st.download_button(
             "Download CSV",
@@ -266,19 +306,19 @@ elif active_page == "All Records":
 elif active_page.startswith("LOC::"):
     loc_name = active_page.replace("LOC::", "", 1)
     st.title(f"🚚 {loc_name}")
-    sub = df[df["Location"] == loc_name].sort_values("Date", ascending=False)
+    sub = with_margins(df[df["Location"] == loc_name]).sort_values("Date", ascending=False)
 
     if sub.empty:
         st.info(f"No entries found for {loc_name}.")
     else:
-        c1, c2, c3 = st.columns(3)
+        c1, c2, c3, c4 = st.columns(3)
         c1.metric("Latest Price", f"₹{sub.iloc[0]['Price']:.2f}")
-        c2.metric("Average Price", f"₹{sub['Price'].mean():.2f}")
-        c3.metric("Total Entries", len(sub))
+        c2.metric("Latest Net Margin / kg", f"₹{sub.iloc[0]['Net_Margin_Kg']:.2f}")
+        c3.metric("Average Net Margin / kg", f"₹{sub['Net_Margin_Kg'].mean():.2f}")
 
         st.subheader(f"Entries for {loc_name}")
         st.dataframe(sub, use_container_width=True, hide_index=True)
 
-        st.subheader("Price Trend")
-        trend = sub.sort_values("Date").groupby("Date")["Price"].mean()
+        st.subheader("Price & Net Margin Trend")
+        trend = sub.sort_values("Date").groupby("Date")[["Price", "Net_Margin_Kg"]].mean()
         st.line_chart(trend)
