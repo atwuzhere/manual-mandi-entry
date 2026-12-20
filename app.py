@@ -97,7 +97,7 @@ with st.sidebar:
     st.caption("Manual Price Entry & Arbitrage")
     st.divider()
 
-   nav_items = [
+    nav_items = [
         ("Overall Decision", "🧭 Overall Decision"),
         ("Daily Chart", "📊 Daily Chart"),
         ("Add / Manage Entries", "➕ Add / Manage Entries"),
@@ -140,7 +140,6 @@ def with_margins(data: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-# --- Helper: Build Decision Summary ---
 def build_location_summary(data: pd.DataFrame) -> pd.DataFrame:
     if data.empty:
         return pd.DataFrame()
@@ -172,10 +171,14 @@ active_page = st.session_state.active_page
 # =========================
 if active_page == "Overall Decision":
     st.title("🧭 Overall Decision")
-    st.caption("Side-by-side comparison built from your manually entered prices and sidebar cost assumptions.")
+    st.caption(
+        "Side-by-side comparison built from your manually entered prices and sidebar cost assumptions."
+    )
 
     if df.empty:
-        st.info("No entries yet. Open **➕ Add / Manage Entries** from the sidebar to add your first mandi price.")
+        st.info(
+            "No entries yet. Open **➕ Add / Manage Entries** from the sidebar to add your first mandi price."
+        )
     else:
         summary = build_location_summary(df)
 
@@ -219,7 +222,64 @@ if active_page == "Overall Decision":
         st.bar_chart(chart_df)
 
 # =========================
-# 2. ADD / MANAGE ENTRIES
+# 2. DAILY CHART
+# =========================
+elif active_page == "Daily Chart":
+    st.title("📊 Daily Chart")
+    st.caption("Daily price comparison across your saved entries.")
+
+    chart_source = df.dropna(subset=["Price", "Date", "Location"]).copy()
+    if chart_source.empty:
+        st.info("No entries yet. Add records with dates and prices to see the daily chart.")
+    else:
+        f1, f2, f3 = st.columns(3)
+        with f1:
+            all_dates = sorted(chart_source["Date"].astype(str).unique().tolist())
+            selected_dates = st.multiselect(
+                "Filter Dates",
+                options=all_dates,
+                default=all_dates[-7:] if len(all_dates) > 7 else all_dates,
+                key="daily_tab_dates",
+            )
+        with f2:
+            all_locs = sorted(chart_source["Location"].astype(str).unique().tolist())
+            selected_locs = st.multiselect(
+                "Filter Locations",
+                options=all_locs,
+                default=all_locs,
+                key="daily_tab_locs",
+            )
+        with f3:
+            group_by_col = st.selectbox(
+                "Group Bars By",
+                options=["Location", "Mandi Name", "Grade/Variety"],
+                key="daily_tab_group",
+            )
+
+        filtered_daily = chart_source.copy()
+        if selected_dates:
+            filtered_daily = filtered_daily[
+                filtered_daily["Date"].astype(str).isin(selected_dates)
+            ]
+        if selected_locs:
+            filtered_daily = filtered_daily[
+                filtered_daily["Location"].astype(str).isin(selected_locs)
+            ]
+
+        if filtered_daily.empty:
+            st.warning("No entries match those chart filters.")
+        else:
+            daily_pivot = (
+                filtered_daily.groupby(["Date", group_by_col], as_index=False)["Price"]
+                .mean()
+                .pivot(index="Date", columns=group_by_col, values="Price")
+                .sort_index()
+            )
+            st.bar_chart(daily_pivot)
+            st.dataframe(daily_pivot.reset_index(), use_container_width=True, hide_index=True)
+
+# =========================
+# 3. ADD / MANAGE ENTRIES
 # =========================
 elif active_page == "Add / Manage Entries":
     st.title("➕ Add / Manage Entries")
@@ -229,7 +289,9 @@ elif active_page == "Add / Manage Entries":
         col1, col2 = st.columns(2)
         with col1:
             entry_date = st.date_input("1. Date", value=date.today())
-            price = st.number_input("2. Price (₹/kg)", min_value=0.0, step=0.5, format="%.2f")
+            price = st.number_input(
+                "2. Price (₹/kg)", min_value=0.0, step=0.5, format="%.2f"
+            )
             mandi_name = st.text_input("3. Mandi Name", placeholder="e.g. Kolar APMC")
         with col2:
             location = st.text_input("4. Location", placeholder="e.g. Bangalore")
@@ -270,7 +332,7 @@ elif active_page == "Add / Manage Entries":
             st.rerun()
 
 # =========================
-# 3. ALL RECORDS
+# 4. ALL RECORDS
 # =========================
 elif active_page == "All Records":
     st.title("📋 All Records")
@@ -283,7 +345,6 @@ elif active_page == "All Records":
         with f_col2:
             grade_filter = st.multiselect("Filter by Grade/Variety", options=GRADE_OPTIONS)
 
-        # Keep the original DataFrame index so edits/deletes always hit the right row
         work_df = with_margins(df).copy()
         if search.strip():
             q = search.strip().lower()
@@ -313,7 +374,10 @@ elif active_page == "All Records":
 
             def _format_row(idx: int) -> str:
                 r = df.loc[idx]
-                return f"#{idx + 1} | {r['Date']} — {r['Location']} ({r['Mandi Name']}) | {r['Grade/Variety']} | ₹{float(r['Price']):.2f}"
+                return (
+                    f"#{idx + 1} | {r['Date']} — {r['Location']} ({r['Mandi Name']}) "
+                    f"| {r['Grade/Variety']} | ₹{float(r['Price']):.2f}"
+                )
 
             selected_idx = st.selectbox(
                 "Select an entry",
@@ -355,9 +419,13 @@ elif active_page == "All Records":
 
                 save_col, del_col = st.columns(2)
                 with save_col:
-                    update_btn = st.form_submit_button("💾 Save Changes", use_container_width=True)
+                    update_btn = st.form_submit_button(
+                        "💾 Save Changes", use_container_width=True
+                    )
                 with del_col:
-                    delete_btn = st.form_submit_button("🗑️ Delete Entry", use_container_width=True)
+                    delete_btn = st.form_submit_button(
+                        "🗑️ Delete Entry", use_container_width=True
+                    )
 
             if update_btn:
                 if not new_mandi.strip() or not new_location.strip():
@@ -384,17 +452,19 @@ elif active_page == "All Records":
                 st.rerun()
 
 # =========================
-# 4. INDIVIDUAL LOCATION VIEW
+# 5. INDIVIDUAL LOCATION VIEW
 # =========================
 elif active_page.startswith("LOC::"):
     loc_name = active_page.replace("LOC::", "", 1)
     st.title(f"🚚 {loc_name}")
-    sub = with_margins(df[df["Location"] == loc_name]).sort_values("Date", ascending=False)
+    sub = with_margins(df[df["Location"] == loc_name]).sort_values(
+        "Date", ascending=False
+    )
 
     if sub.empty:
         st.info(f"No entries found for {loc_name}.")
     else:
-        c1, c2, c3, = st.columns(3)
+        c1, c2, c3 = st.columns(3)
         c1.metric("Latest Price", f"₹{sub.iloc[0]['Price']:.2f}")
         c2.metric("Latest Net Margin / kg", f"₹{sub.iloc[0]['Net_Margin_Kg']:.2f}")
         c3.metric("Average Net Margin / kg", f"₹{sub['Net_Margin_Kg'].mean():.2f}")
@@ -405,55 +475,3 @@ elif active_page.startswith("LOC::"):
         st.subheader("Price & Net Margin Trend")
         trend = sub.sort_values("Date").groupby("Date")[["Price", "Net_Margin_Kg"]].mean()
         st.line_chart(trend)
-# =========================
-# DAILY CHART
-# =========================
-elif active_page == "Daily Chart":
-    st.title("📊 Daily Chart")
-    st.caption("Daily price comparison across your saved entries.")
-
-    chart_source = df.dropna(subset=["Price", "Date", "Location"]).copy()
-    if chart_source.empty:
-        st.info("No entries yet. Add records with dates and prices to see the daily chart.")
-    else:
-        f1, f2, f3 = st.columns(3)
-        with f1:
-            all_dates = sorted(chart_source["Date"].astype(str).unique().tolist())
-            selected_dates = st.multiselect(
-                "Filter Dates",
-                options=all_dates,
-                default=all_dates[-7:] if len(all_dates) > 7 else all_dates,
-                key="daily_tab_dates",
-            )
-        with f2:
-            all_locs = sorted(chart_source["Location"].astype(str).unique().tolist())
-            selected_locs = st.multiselect(
-                "Filter Locations",
-                options=all_locs,
-                default=all_locs,
-                key="daily_tab_locs",
-            )
-        with f3:
-            group_by_col = st.selectbox(
-                "Group Bars By",
-                options=["Location", "Mandi Name", "Grade/Variety"],
-                key="daily_tab_group",
-            )
-
-        filtered_daily = chart_source.copy()
-        if selected_dates:
-            filtered_daily = filtered_daily[filtered_daily["Date"].astype(str).isin(selected_dates)]
-        if selected_locs:
-            filtered_daily = filtered_daily[filtered_daily["Location"].astype(str).isin(selected_locs)]
-
-        if filtered_daily.empty:
-            st.warning("No entries match those chart filters.")
-        else:
-            daily_pivot = (
-                filtered_daily.groupby(["Date", group_by_col], as_index=False)["Price"]
-                .mean()
-                .pivot(index="Date", columns=group_by_col, values="Price")
-                .sort_index()
-            )
-            st.bar_chart(daily_pivot)
-            st.dataframe(daily_pivot.reset_index(), use_container_width=True, hide_index=True)
