@@ -97,8 +97,9 @@ with st.sidebar:
     st.caption("Manual Price Entry & Arbitrage")
     st.divider()
 
-    nav_items = [
+   nav_items = [
         ("Overall Decision", "🧭 Overall Decision"),
+        ("Daily Chart", "📊 Daily Chart"),
         ("Add / Manage Entries", "➕ Add / Manage Entries"),
         ("All Records", "📋 All Records"),
     ]
@@ -404,3 +405,55 @@ elif active_page.startswith("LOC::"):
         st.subheader("Price & Net Margin Trend")
         trend = sub.sort_values("Date").groupby("Date")[["Price", "Net_Margin_Kg"]].mean()
         st.line_chart(trend)
+# =========================
+# DAILY CHART
+# =========================
+elif active_page == "Daily Chart":
+    st.title("📊 Daily Chart")
+    st.caption("Daily price comparison across your saved entries.")
+
+    chart_source = df.dropna(subset=["Price", "Date", "Location"]).copy()
+    if chart_source.empty:
+        st.info("No entries yet. Add records with dates and prices to see the daily chart.")
+    else:
+        f1, f2, f3 = st.columns(3)
+        with f1:
+            all_dates = sorted(chart_source["Date"].astype(str).unique().tolist())
+            selected_dates = st.multiselect(
+                "Filter Dates",
+                options=all_dates,
+                default=all_dates[-7:] if len(all_dates) > 7 else all_dates,
+                key="daily_tab_dates",
+            )
+        with f2:
+            all_locs = sorted(chart_source["Location"].astype(str).unique().tolist())
+            selected_locs = st.multiselect(
+                "Filter Locations",
+                options=all_locs,
+                default=all_locs,
+                key="daily_tab_locs",
+            )
+        with f3:
+            group_by_col = st.selectbox(
+                "Group Bars By",
+                options=["Location", "Mandi Name", "Grade/Variety"],
+                key="daily_tab_group",
+            )
+
+        filtered_daily = chart_source.copy()
+        if selected_dates:
+            filtered_daily = filtered_daily[filtered_daily["Date"].astype(str).isin(selected_dates)]
+        if selected_locs:
+            filtered_daily = filtered_daily[filtered_daily["Location"].astype(str).isin(selected_locs)]
+
+        if filtered_daily.empty:
+            st.warning("No entries match those chart filters.")
+        else:
+            daily_pivot = (
+                filtered_daily.groupby(["Date", group_by_col], as_index=False)["Price"]
+                .mean()
+                .pivot(index="Date", columns=group_by_col, values="Price")
+                .sort_index()
+            )
+            st.bar_chart(daily_pivot)
+            st.dataframe(daily_pivot.reset_index(), use_container_width=True, hide_index=True)
