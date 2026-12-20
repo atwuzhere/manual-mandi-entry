@@ -282,23 +282,105 @@ elif active_page == "All Records":
         with f_col2:
             grade_filter = st.multiselect("Filter by Grade/Variety", options=GRADE_OPTIONS)
 
-        filtered = with_margins(df)
+        # Keep the original DataFrame index so edits/deletes always hit the right row
+        work_df = with_margins(df).copy()
         if search.strip():
             q = search.strip().lower()
-            filtered = filtered[
-                filtered["Mandi Name"].astype(str).str.lower().str.contains(q)
-                | filtered["Location"].astype(str).str.lower().str.contains(q)
+            work_df = work_df[
+                work_df["Mandi Name"].astype(str).str.lower().str.contains(q)
+                | work_df["Location"].astype(str).str.lower().str.contains(q)
             ]
         if grade_filter:
-            filtered = filtered[filtered["Grade/Variety"].isin(grade_filter)]
+            work_df = work_df[work_df["Grade/Variety"].isin(grade_filter)]
 
-        st.dataframe(filtered, use_container_width=True, hide_index=True)
+        st.dataframe(work_df, use_container_width=True, hide_index=True)
+
         st.download_button(
             "Download CSV",
-            data=filtered.to_csv(index=False).encode("utf-8"),
+            data=work_df.to_csv(index=False).encode("utf-8"),
             file_name="manual_mandi_entries.csv",
             mime="text/csv",
         )
+
+        st.divider()
+        st.subheader("Edit or Delete an Entry")
+
+        if work_df.empty:
+            st.info("No matching entries to edit or delete.")
+        else:
+            row_options = work_df.index.tolist()
+
+            def _format_row(idx: int) -> str:
+                r = df.loc[idx]
+                return f"#{idx + 1} | {r['Date']} — {r['Location']} ({r['Mandi Name']}) | {r['Grade/Variety']} | ₹{float(r['Price']):.2f}"
+
+            selected_idx = st.selectbox(
+                "Select an entry",
+                options=row_options,
+                format_func=_format_row,
+            )
+
+            selected = df.loc[selected_idx]
+            try:
+                default_date = pd.to_datetime(selected["Date"]).date()
+            except Exception:
+                default_date = date.today()
+
+            default_grade_idx = (
+                GRADE_OPTIONS.index(selected["Grade/Variety"])
+                if selected["Grade/Variety"] in GRADE_OPTIONS
+                else 0
+            )
+
+            with st.form(f"edit_form_{selected_idx}"):
+                col1, col2 = st.columns(2)
+                with col1:
+                    new_date = st.date_input("Date", value=default_date)
+                    new_price = st.number_input(
+                        "Price (₹/kg)",
+                        min_value=0.0,
+                        value=float(selected["Price"]),
+                        step=0.5,
+                        format="%.2f",
+                    )
+                    new_mandi = st.text_input("Mandi Name", value=str(selected["Mandi Name"]))
+                with col2:
+                    new_location = st.text_input("Location", value=str(selected["Location"]))
+                    new_grade = st.selectbox(
+                        "Grade/Variety",
+                        options=GRADE_OPTIONS,
+                        index=default_grade_idx,
+                    )
+
+                save_col, del_col = st.columns(2)
+                with save_col:
+                    update_btn = st.form_submit_button("💾 Save Changes", use_container_width=True)
+                with del_col:
+                    delete_btn = st.form_submit_button("🗑️ Delete Entry", use_container_width=True)
+
+            if update_btn:
+                if not new_mandi.strip() or not new_location.strip():
+                    st.error("Mandi Name and Location cannot be empty.")
+                elif new_price <= 0:
+                    st.error("Price must be greater than 0.")
+                else:
+                    updated_df = df.copy()
+                    updated_df.loc[selected_idx] = {
+                        "Date": str(new_date),
+                        "Price": float(new_price),
+                        "Mandi Name": new_mandi.strip(),
+                        "Location": new_location.strip(),
+                        "Grade/Variety": new_grade,
+                    }
+                    save_entries(updated_df)
+                    st.success("Entry updated.")
+                    st.rerun()
+
+            if delete_btn:
+                updated_df = df.drop(index=selected_idx).reset_index(drop=True)
+                save_entries(updated_df)
+                st.success("Entry deleted.")
+                st.rerun()
 
 # =========================
 # 4. INDIVIDUAL LOCATION VIEW
@@ -311,7 +393,7 @@ elif active_page.startswith("LOC::"):
     if sub.empty:
         st.info(f"No entries found for {loc_name}.")
     else:
-        c1, c2, c3, c4 = st.columns(3)
+        c1, c2, c3, = st.columns(3)
         c1.metric("Latest Price", f"₹{sub.iloc[0]['Price']:.2f}")
         c2.metric("Latest Net Margin / kg", f"₹{sub.iloc[0]['Net_Margin_Kg']:.2f}")
         c3.metric("Average Net Margin / kg", f"₹{sub['Net_Margin_Kg'].mean():.2f}")
