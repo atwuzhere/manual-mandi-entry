@@ -3,8 +3,56 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-st.set_page_config(page_title="Manual Mandi Price Entry", layout="wide")
-st.title("Manual Mandi Price Entry")
+st.set_page_config(
+    page_title="Manual Mandi Arbitrage Dashboard",
+    page_icon="🫑",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+# Subtle pastel sage / butter styling
+st.markdown(
+    """
+    <style>
+        .stApp {
+            background-color: #f6f8f5;
+        }
+        [data-testid="stSidebar"] {
+            background-color: #e9efe6;
+            border-right: 1px solid #d5e0d0;
+        }
+        .stButton > button {
+            width: 100%;
+            border-radius: 8px;
+            border: 1px solid #c9d6c2;
+            background-color: #ffffff;
+            color: #2f3e2e;
+            font-weight: 500;
+            text-align: left;
+            padding: 0.55rem 0.9rem;
+        }
+        .stButton > button:hover {
+            border-color: #7a9a72;
+            background-color: #fdf6e3;
+        }
+        div[data-testid="stMetric"] {
+            background-color: #ffffff;
+            border: 1px solid #e1e8dd;
+            border-radius: 10px;
+            padding: 0.9rem 1rem;
+        }
+        .decision-banner {
+            background-color: #fdf6e3;
+            border-left: 5px solid #d4a359;
+            padding: 1rem 1.2rem;
+            border-radius: 8px;
+            margin-bottom: 1rem;
+            color: #3d3522;
+        }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 DATA_FILE = Path("manual_entries.csv")
 COLUMNS = ["Date", "Price", "Mandi Name", "Location", "Grade/Variety"]
@@ -17,47 +65,220 @@ def load_entries() -> pd.DataFrame:
     for col in COLUMNS:
         if col not in df.columns:
             df[col] = None
+    if not df.empty:
+        df["Price"] = pd.to_numeric(df["Price"], errors="coerce")
+        df["Date"] = df["Date"].astype(str)
     return df[COLUMNS]
 
 
-with st.form("entry_form", clear_on_submit=True):
-    entry_date = st.date_input("1. Date", value=date.today())
-    price = st.number_input("2. Price", min_value=0.0, step=0.5, format="%.2f")
-    mandi_name = st.text_input("3. Mandi Name", placeholder="Enter mandi name")
-    location = st.text_input("4. Location", placeholder="Enter city or state")
-    grade_variety = st.text_input("5. Grade/Variety", placeholder="Enter grade or variety")
+def save_entries(df: pd.DataFrame) -> None:
+    df[COLUMNS].to_csv(DATA_FILE, index=False)
 
-    submitted = st.form_submit_button("Save Entry", use_container_width=True)
 
-if submitted:
-    if not mandi_name.strip() or not location.strip() or not grade_variety.strip():
-        st.error("Please fill in Mandi Name, Location, and Grade/Variety.")
-    elif price <= 0:
-        st.error("Please enter a price greater than 0.")
+# --- Session Navigation ---
+if "active_page" not in st.session_state:
+    st.session_state.active_page = "Overall Decision"
+
+df = load_entries()
+locations = sorted([str(x) for x in df["Location"].dropna().unique() if str(x).strip()]) if not df.empty else []
+
+# --- Sidebar Navigation ---
+with st.sidebar:
+    st.markdown("### 🫑 Mandi Dashboard")
+    st.caption("Manual Price Entry & Arbitrage")
+    st.divider()
+
+    nav_items = [
+        ("Overall Decision", "🧭 Overall Decision"),
+        ("Add / Manage Entries", "➕ Add / Manage Entries"),
+        ("All Records", "📋 All Records"),
+    ]
+
+    for page_key, label in nav_items:
+        if st.button(label, key=f"nav_{page_key}"):
+            st.session_state.active_page = page_key
+
+    if locations:
+        st.divider()
+        st.caption("LOCATIONS")
+        for loc in locations:
+            if st.button(f"🚚 {loc}", key=f"nav_loc_{loc}"):
+                st.session_state.active_page = f"LOC::{loc}"
+
+    st.divider()
+    st.metric("Total Saved Entries", len(df))
+
+
+# --- Helper: Build Decision Summary ---
+def build_location_summary(data: pd.DataFrame) -> pd.DataFrame:
+    if data.empty:
+        return pd.DataFrame()
+    valid = data.dropna(subset=["Price", "Location"]).copy()
+    if valid.empty:
+        return pd.DataFrame()
+    latest = (
+        valid.sort_values("Date")
+        .groupby("Location", as_index=False)
+        .tail(1)
+        .rename(columns={"Date": "Latest Date", "Price": "Latest Price"})
+    )
+    stats = (
+        valid.groupby("Location", as_index=False)["Price"]
+        .agg(Avg_Price="mean", Min_Price="min", Max_Price="max", Entries="count")
+    )
+    summary = latest[["Location", "Latest Date", "Mandi Name", "Grade/Variety", "Latest Price"]].merge(
+        stats, on="Location", how="left"
+    )
+    return summary.sort_values("Latest Price", ascending=False).reset_index(drop=True)
+
+
+active_page = st.session_state.active_page
+
+# =========================
+# 1. OVERALL DECISION
+# =========================
+if active_page == "Overall Decision":
+    st.title("🧭 Overall Decision")
+    st.caption("Side-by-side comparison built strictly from your manually entered prices.")
+
+    if df.empty:
+        st.info("No entries yet. Open **➕ Add / Manage Entries** from the sidebar to add your first mandi price.")
     else:
-        current = load_entries()
-        new_row = pd.DataFrame(
-            [
-                {
-                    "Date": str(entry_date),
-                    "Price": float(price),
-                    "Mandi Name": mandi_name.strip(),
-                    "Location": location.strip(),
-                    "Grade/Variety": grade_variety.strip(),
-                }
-            ],
-            columns=COLUMNS,
-        )
-        updated = pd.concat([current, new_row], ignore_index=True)
-        updated.to_csv(DATA_FILE, index=False)
-        st.success("Saved.")
+        summary = build_location_summary(df)
 
-st.subheader("Saved Entries")
-entries = load_entries()
-if entries.empty:
-    st.info("No entries saved yet.")
-else:
-    st.dataframe(entries, use_container_width=True, hide_index=True)
-    if st.button("Clear All"):
-        pd.DataFrame(columns=COLUMNS).to_csv(DATA_FILE, index=False)
-        st.rerun()
+        if len(summary) >= 2:
+            best = summary.iloc[0]
+            lowest = summary.iloc[-1]
+            spread = best["Latest Price"] - lowest["Latest Price"]
+            st.markdown(
+                f"""
+                <div class="decision-banner">
+                    <strong>Best Current Price:</strong> {best['Location']} ({best['Mandi Name']}) at
+                    <strong>₹{best['Latest Price']:.2f}</strong> on {best['Latest Date']}  | 
+                    <strong>Lowest:</strong> {lowest['Location']} at <strong>₹{lowest['Latest Price']:.2f}</strong>  | 
+                    <strong>Spread:</strong> ₹{spread:.2f}
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        elif len(summary) == 1:
+            only = summary.iloc[0]
+            st.info(
+                f"Only **{only['Location']}** has data so far (₹{only['Latest Price']:.2f} on {only['Latest Date']}). "
+                "Add entries for another location to compare spreads."
+            )
+
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Locations Tracked", summary["Location"].nunique())
+        c2.metric("Highest Latest Price", f"₹{summary['Latest Price'].max():.2f}")
+        c3.metric("Lowest Latest Price", f"₹{summary['Latest Price'].min():.2f}")
+        c4.metric(
+            "Max Spread",
+            f"₹{(summary['Latest Price'].max() - summary['Latest Price'].min()):.2f}",
+        )
+
+        st.subheader("Latest Price by Location")
+        st.dataframe(summary, use_container_width=True, hide_index=True)
+
+        st.subheader("Price Comparison Chart")
+        chart_df = summary.set_index("Location")[["Latest Price", "Avg_Price"]]
+        st.bar_chart(chart_df)
+
+# =========================
+# 2. ADD / MANAGE ENTRIES
+# =========================
+elif active_page == "Add / Manage Entries":
+    st.title("➕ Add / Manage Entries")
+    st.caption("Record a new mandi price below. All fields are required.")
+
+    with st.form("entry_form", clear_on_submit=True):
+        col1, col2 = st.columns(2)
+        with col1:
+            entry_date = st.date_input("1. Date", value=date.today())
+            price = st.number_input("2. Price", min_value=0.0, step=0.5, format="%.2f")
+            mandi_name = st.text_input("3. Mandi Name", placeholder="e.g. Kolar APMC")
+        with col2:
+            location = st.text_input("4. Location", placeholder="e.g. Bangalore")
+            grade_variety = st.text_input("5. Grade/Variety", placeholder="e.g. Green A")
+
+        submitted = st.form_submit_button("Save Entry", use_container_width=True)
+
+    if submitted:
+        if not mandi_name.strip() or not location.strip() or not grade_variety.strip():
+            st.error("Please fill in Mandi Name, Location, and Grade/Variety.")
+        elif price <= 0:
+            st.error("Please enter a price greater than 0.")
+        else:
+            new_row = pd.DataFrame(
+                [
+                    {
+                        "Date": str(entry_date),
+                        "Price": float(price),
+                        "Mandi Name": mandi_name.strip(),
+                        "Location": location.strip(),
+                        "Grade/Variety": grade_variety.strip(),
+                    }
+                ],
+                columns=COLUMNS,
+            )
+            save_entries(pd.concat([df, new_row], ignore_index=True))
+            st.success("Entry saved.")
+            st.rerun()
+
+    st.divider()
+    st.subheader("Manage Existing Entries")
+    if df.empty:
+        st.info("No saved entries yet.")
+    else:
+        st.dataframe(df, use_container_width=True, hide_index=True)
+        if st.button("Clear All Entries"):
+            save_entries(pd.DataFrame(columns=COLUMNS))
+            st.rerun()
+
+# =========================
+# 3. ALL RECORDS
+# =========================
+elif active_page == "All Records":
+    st.title("📋 All Records")
+    if df.empty:
+        st.info("No records saved yet.")
+    else:
+        search = st.text_input("Filter by Mandi, Location, or Grade/Variety", "")
+        filtered = df.copy()
+        if search.strip():
+            q = search.strip().lower()
+            filtered = filtered[
+                filtered["Mandi Name"].astype(str).str.lower().str.contains(q)
+                | filtered["Location"].astype(str).str.lower().str.contains(q)
+                | filtered["Grade/Variety"].astype(str).str.lower().str.contains(q)
+            ]
+        st.dataframe(filtered, use_container_width=True, hide_index=True)
+        st.download_button(
+            "Download CSV",
+            data=filtered.to_csv(index=False).encode("utf-8"),
+            file_name="manual_mandi_entries.csv",
+            mime="text/csv",
+        )
+
+# =========================
+# 4. INDIVIDUAL LOCATION VIEW
+# =========================
+elif active_page.startswith("LOC::"):
+    loc_name = active_page.replace("LOC::", "", 1)
+    st.title(f"🚚 {loc_name}")
+    sub = df[df["Location"] == loc_name].sort_values("Date", ascending=False)
+
+    if sub.empty:
+        st.info(f"No entries found for {loc_name}.")
+    else:
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Latest Price", f"₹{sub.iloc[0]['Price']:.2f}")
+        c2.metric("Average Price", f"₹{sub['Price'].mean():.2f}")
+        c3.metric("Total Entries", len(sub))
+
+        st.subheader(f"Entries for {loc_name}")
+        st.dataframe(sub, use_container_width=True, hide_index=True)
+
+        st.subheader("Price Trend")
+        trend = sub.sort_values("Date").groupby("Date")["Price"].mean()
+        st.line_chart(trend)
