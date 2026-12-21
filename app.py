@@ -1,5 +1,6 @@
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
+import numpy as np
 import pandas as pd
 import streamlit as st
 
@@ -80,6 +81,43 @@ def save_entries(df: pd.DataFrame) -> None:
     df[COLUMNS].to_csv(DATA_FILE, index=False)
 
 
+def build_7day_forecast(series_df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Build a simple 7-day trend forecast from daily average prices.
+    Uses linear regression when >= 3 distinct dates exist, otherwise holds latest daily mean.
+    """
+    daily = (
+        series_df.assign(_dt=pd.to_datetime(series_df["Date"], errors="coerce"))
+        .dropna(subset=["_dt", "Price"])
+        .groupby("_dt", as_index=False)["Price"]
+        .mean()
+        .sort_values("_dt")
+        .reset_index(drop=True)
+    )
+    if daily.empty:
+        return pd.DataFrame(columns=["Date", "Forecast_Price"])
+
+    last_dt = daily["_dt"].iloc[-1]
+    future_dates = [last_dt + timedelta(days=i) for i in range(1, 8)]
+
+    if len(daily) >= 3:
+        x = (daily["_dt"] - daily["_dt"].iloc[0]).dt.days.to_numpy(dtype=float)
+        y = daily["Price"].to_numpy(dtype=float)
+        slope, intercept = np.polyfit(x, y, 1)
+        future_x = np.array([(d - daily["_dt"].iloc[0]).days for d in future_dates], dtype=float)
+        preds = np.maximum(0.0, intercept + slope * future_x)
+    else:
+        last_val = float(daily["Price"].iloc[-1])
+        preds = np.full(7, max(0.0, last_val), dtype=float)
+
+    return pd.DataFrame(
+        {
+            "Date": [d.strftime("%Y-%m-%d") for d in future_dates],
+            "Forecast_Price": np.round(preds, 2),
+        }
+    )
+
+
 # --- Session Navigation ---
 if "active_page" not in st.session_state:
     st.session_state.active_page = "Overall Decision"
@@ -99,6 +137,7 @@ with st.sidebar:
 
     nav_items = [
         ("Overall Decision", "🧭 Overall Decision"),
+        ("Price Trends & Forecast", "📈 Price Trends & Forecast"),
         ("Daily Chart", "📊 Daily Chart"),
         ("Add / Manage Entries", "➕ Add / Manage Entries"),
         ("All Records", "📋 All Records"),
@@ -222,7 +261,143 @@ if active_page == "Overall Decision":
         st.bar_chart(chart_df)
 
 # =========================
-# 2. DAILY CHART
+# 2. PRICE TRENDS & FORECAST
+# =========================
+elif active_page == "Price Trends & Forecast":
+    st.title("📈 Price Trends & Forecast")
+    st.caption(
+        "All-data price trends, month-by-month increments, and a 7-day trend projection from your entered prices."
+    )
+
+    valid_df = df.dropna(subset=["Price", "Date"]).copy()
+    valid_df["_dt"] = pd.to_datetime(valid_df["Date"], errors="coerce")
+    valid_df = valid_df.dropna(subset=["_dt"]).copy()
+
+    if valid_df.empty:
+        st.info("No entries with valid dates and prices yet. Add records to view trends and forecasts.")
+    else:
+        # --- Section A: Overall Price Trends Across All Gathered Data ---
+        st.subheader("Overall Price Trends (All Gathered Data)")
+        t_col1, t_col2, t_col3 = st.columns(3)
+        with t_col1:
+            loc_choices = ["All Locations"] + sorted(valid_df["Location"].dropna().astype(str).unique().tolist())
+            trend_loc = st.selectbox("Location", options=loc_choices, key="trend_loc")
+        with t_col2:
+            grade_choices = ["All Grades"] + sorted(valid_df["Grade/Variety"].dropna().astype(str).unique().tolist())
+            trend_grade = st.selectbox("Grade/Variety", options=grade_choices, key="trend_grade")
+        with t_col3:
+            trend_group = st.selectbox(
+                "Compare Lines By",
+                options=["Overall Average", "Location", "Grade/Variety", "Mandi Name"],
+                key="trend_group",
+            )
+
+        trend_sub = valid_df.copy()
+        if trend_loc != "All Locations":
+            trend_sub = trend_sub[trend_sub["Location"].astype(str) == trend_loc]
+        if trend_grade != "All Grades":
+            trend_sub = trend_sub[trend_sub["Grade/Variety"].astype(str) == trend_grade]
+
+        if trend_sub.empty:
+            st.warning("No records match those trend filters.")
+        else:
+            trend_sub["Date_Str"] = trend_sub["_dt"].dt.strftime("%Y-%m-%d")
+            if trend_group == "Overall Average":
+                overall_series = (
+                    trend_sub.groupby("Date_Str")["Price"]
+                    .mean()
+                    .sort_index()
+                    .rename("Avg Price (₹/kg)")
+                )
+                st.line_chart(overall_series)
+            else:
+                multi_series = (
+                    trend_sub.groupby(["Date_Str", trend_group], as_index=False)["Price"]
+                    .mean()
+                    .pivot(index="Date_Str", columns=trend_group, values="Price")
+                    .sort_index()
+                )
+                st.line_chart(multi_series)
+
+        # --- Section B: Increments of Months ---
+        st.divider()
+        st.subheader("Monthly Increments")
+        st.caption("Prices grouped by month (YYYY-MM) with month-over-month change.")
+
+        month_df = valid_df.copy()
+        if trend_loc != "All Locations":
+            month_df = month_df[month_df["Location"].astype(str) == trend_loc]
+        if trend_grade != "All Grades":
+            month_df = month_df[month_df["Grade/Variety"].astype(str) == trend_grade]
+
+        month_df["Month"] = month_df["_dt"].dt.to_period("M").astype(str)
+        monthly_summary = (
+            month_df.groupby("Month", as_index=False)["Price"]
+            .agg(Avg_Price="mean", Min_Price="min", Max_Price="max", Entries="count")
+            .sort_values("Month")
+            .reset_index(drop=True)
+        )
+        monthly_summary["Avg_Price"] = monthly_summary["Avg_Price"].round(2)
+        monthly_summary["MoM_Change"] = monthly_summary["Avg_Price"].diff().round(2)
+
+        st.bar_chart(monthly_summary.set_index("Month")[["Avg_Price"]])
+        st.dataframe(monthly_summary, use_container_width=True, hide_index=True)
+
+        # --- Section C: Next 7-Day Forecast ---
+        st.divider()
+        st.subheader("Next 7-Day Trend Forecast")
+        st.caption(
+            "Simple statistical projection from recent daily averages (uses linear trend when at least 3 dates exist, or holds the latest daily average otherwise)."
+        )
+
+        f_col1, f_col2 = st.columns(2)
+        with f_col1:
+            fc_locs = sorted(valid_df["Location"].dropna().astype(str).unique().tolist())
+            fc_loc = st.selectbox("Forecast Location", options=fc_locs, key="fc_loc")
+        with f_col2:
+            fc_grades = ["All Grades"] + sorted(
+                valid_df[valid_df["Location"].astype(str) == fc_loc]["Grade/Variety"]
+                .dropna()
+                .astype(str)
+                .unique()
+                .tolist()
+            )
+            fc_grade = st.selectbox("Forecast Grade/Variety", options=fc_grades, key="fc_grade")
+
+        fc_source = valid_df[valid_df["Location"].astype(str) == fc_loc].copy()
+        if fc_grade != "All Grades":
+            fc_source = fc_source[fc_source["Grade/Variety"].astype(str) == fc_grade]
+
+        forecast_df = build_7day_forecast(fc_source)
+        hist_daily = (
+            fc_source.assign(Date=fc_source["_dt"].dt.strftime("%Y-%m-%d"))
+            .groupby("Date", as_index=False)["Price"]
+            .mean()
+            .sort_values("Date")
+        )
+
+        if len(hist_daily) < 3:
+            st.info(
+                f"Only {len(hist_daily)} distinct date(s) logged for this selection—holding the latest daily mean across the next 7 days. Add more dates to fit a slope."
+            )
+
+        combined_chart = pd.concat(
+            [
+                hist_daily.rename(columns={"Price": "Actual_Price"}).set_index("Date"),
+                forecast_df.set_index("Date"),
+            ],
+            axis=0,
+        )
+        st.line_chart(combined_chart)
+
+        forecast_display = forecast_df.copy()
+        forecast_display["Est_Net_Margin_Kg"] = (
+            forecast_display["Forecast_Price"] - total_cost_per_kg
+        ).round(2)
+        st.dataframe(forecast_display, use_container_width=True, hide_index=True)
+
+# =========================
+# 3. DAILY CHART
 # =========================
 elif active_page == "Daily Chart":
     st.title("📊 Daily Chart")
@@ -279,7 +454,7 @@ elif active_page == "Daily Chart":
             st.dataframe(daily_pivot.reset_index(), use_container_width=True, hide_index=True)
 
 # =========================
-# 3. ADD / MANAGE ENTRIES
+# 4. ADD / MANAGE ENTRIES
 # =========================
 elif active_page == "Add / Manage Entries":
     st.title("➕ Add / Manage Entries")
@@ -332,7 +507,7 @@ elif active_page == "Add / Manage Entries":
             st.rerun()
 
 # =========================
-# 4. ALL RECORDS
+# 5. ALL RECORDS
 # =========================
 elif active_page == "All Records":
     st.title("📋 All Records")
@@ -452,7 +627,7 @@ elif active_page == "All Records":
                 st.rerun()
 
 # =========================
-# 5. INDIVIDUAL LOCATION VIEW
+# 6. INDIVIDUAL LOCATION VIEW
 # =========================
 elif active_page.startswith("LOC::"):
     loc_name = active_page.replace("LOC::", "", 1)
