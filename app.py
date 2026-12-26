@@ -129,7 +129,7 @@ locations = (
     else []
 )
 
-# --- Sidebar Navigation & Adjustable Costs ---
+# --- Sidebar Navigation, Adjustable Costs & Inventory ---
 with st.sidebar:
     st.markdown("### 🫑 Mandi Dashboard")
     st.caption("Manual Price Entry & Arbitrage")
@@ -167,6 +167,22 @@ with st.sidebar:
     )
     total_cost_per_kg = truck_freight + packaging_cost + cold_storage_cost
     st.caption(f"Total Cost / kg: **₹{total_cost_per_kg:.2f}**")
+
+    st.divider()
+    st.caption("INVENTORY BY GRADE (KG)")
+    inventory_kg = {}
+    with st.expander("Enter kg per grade", expanded=False):
+        for grade in GRADE_OPTIONS:
+            inventory_kg[grade] = st.number_input(
+                f"{grade} (kg)",
+                min_value=0.0,
+                value=0.0,
+                step=10.0,
+                format="%.1f",
+                key=f"inv_{grade}",
+            )
+    total_inventory_kg = sum(inventory_kg.values())
+    st.caption(f"Total Stock: **{total_inventory_kg:,.1f} kg**")
 
     st.divider()
     st.metric("Total Saved Entries", len(df))
@@ -220,6 +236,24 @@ if active_page == "Overall Decision":
         )
     else:
         summary = build_location_summary(df)
+
+        if total_inventory_kg > 0:
+            latest_by_grade = (
+                df.dropna(subset=["Price", "Grade/Variety"])
+                .sort_values("Date")
+                .groupby("Grade/Variety")["Price"]
+                .last()
+            )
+            est_net_value = sum(
+                qty * (float(latest_by_grade[g]) - total_cost_per_kg)
+                for g, qty in inventory_kg.items()
+                if qty > 0 and g in latest_by_grade.index
+            )
+            st.caption(
+                f"📦 Current stock: **{total_inventory_kg:,.1f} kg** across "
+                f"{sum(1 for q in inventory_kg.values() if q > 0)} grade(s) "
+                f"| Est. net value at latest prices: **₹{est_net_value:,.2f}**"
+            )
 
         if len(summary) >= 2:
             best = summary.iloc[0]
